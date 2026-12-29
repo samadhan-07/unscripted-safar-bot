@@ -30,7 +30,6 @@ jobs:
         run: python generate_video.py
 
       - name: Upload Draft Short to YouTube
-        if: ${{ secrets.YT_REFRESH_TOKEN != '' }}
         env:
           YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
           YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
