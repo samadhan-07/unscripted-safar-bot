@@ -33,6 +33,36 @@ def pop_next_topic(topics_file: str = "topics.txt") -> tuple[str, str]:
         return mode.lower(), topic
     return "travel", first_line
 
+def generate_scene_image(client: genai.Client, prompt: str, img_path: Path):
+    # Try Imagen models first, then Gemini native image generation
+    for img_model in ["imagen-4.0-generate-001", "imagen-3.0-generate-002"]:
+        try:
+            img_result = client.models.generate_images(
+                model=img_model,
+                prompt=prompt,
+                config=types.GenerateImagesConfig(
+                    number_of_images=1,
+                    aspect_ratio="9:16",
+                    output_mime_type="image/jpeg",
+                ),
+            )
+            img_path.write_bytes(img_result.generated_images[0].image.image_bytes)
+            return
+        except Exception as e:
+            print(f"Model {img_model} unavailable ({e}), trying next...")
+
+    # Fallback to Gemini native image output
+    resp = client.models.generate_content(
+        model="gemini-3.5-flash-lite",
+        contents=prompt,
+        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+    )
+    for part in resp.candidates[0].content.parts:
+        if part.inline_data:
+            img_path.write_bytes(part.inline_data.data)
+            return
+    raise RuntimeError("No image returned from image models.")
+
 def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
     client = genai.Client(api_key=os.environ["GEMINI_API_KEY"])
 
@@ -54,7 +84,7 @@ def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
         style_prefix = "9:16 vertical raw photorealistic handheld travel photo, 4K documentary realism, no text: "
 
     response = client.models.generate_content(
-        model="gemini-2.5-flash",
+        model="gemini-3.5-flash-lite",
         contents=f"Create a 5-scene 9:16 vertical YouTube Short plan for: {topic}",
         config=types.GenerateContentConfig(
             system_instruction=system_prompt,
@@ -71,17 +101,8 @@ def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
 
     clip_paths = []
     for scene in plan.scenes:
-        img_result = client.models.generate_images(
-            model="imagen-3.0-generate-002",
-            prompt=f"{style_prefix}{scene.visual_prompt}",
-            config=types.GenerateImagesConfig(
-                number_of_images=1,
-                aspect_ratio="9:16",
-                output_mime_type="image/jpeg",
-            ),
-        )
         img_path = out_dir / f"scene_{scene.scene_number}.jpg"
-        img_path.write_bytes(img_result.generated_images[0].image.image_bytes)
+        generate_scene_image(client, f"{style_prefix}{scene.visual_prompt}", img_path)
 
         clip_path = out_dir / f"clip_{scene.scene_number}.mp4"
         ffmpeg_cmd = [
