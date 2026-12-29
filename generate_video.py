@@ -20,21 +20,48 @@ class ShortPlan(BaseModel):
     cardboard_edit_prompt: str
     scenes: list[Scene]
 
-def pop_next_topic(topics_file: str = "topics.txt") -> tuple[str, str]:
+def peek_next_topic(topics_file: str = "topics.txt") -> tuple[str, str]:
     path = Path(topics_file)
     lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
     if not lines:
         raise ValueError("No topics left in topics.txt!")
     first_line = lines[0]
-    path.write_text("\n".join(lines[1:]) + ("\n" if len(lines) > 1 else ""), encoding="utf-8")
-
     if "|" in first_line:
         mode, topic = [part.strip() for part in first_line.split("|", 1)]
         return mode.lower(), topic
     return "travel", first_line
 
+def remove_completed_topic(topics_file: str = "topics.txt"):
+    path = Path(topics_file)
+    lines = [line.strip() for line in path.read_text(encoding="utf-8").splitlines() if line.strip()]
+    if lines:
+        path.write_text("\n".join(lines[1:]) + ("\n" if len(lines) > 1 else ""), encoding="utf-8")
+
+def generate_structured_plan(client: genai.Client, system_prompt: str, user_prompt: str) -> ShortPlan:
+    candidate_models = ["gemini-3.5-flash-lite", "gemini-3-flash-preview", "gemini-2.5-flash-lite"]
+    last_err = None
+    for attempt in range(3):
+        for model_name in candidate_models:
+            try:
+                print(f"Trying text model: {model_name} (attempt {attempt + 1})...")
+                response = client.models.generate_content(
+                    model=model_name,
+                    contents=user_prompt,
+                    config=types.GenerateContentConfig(
+                        system_instruction=system_prompt,
+                        response_mime_type="application/json",
+                        response_schema=ShortPlan,
+                        temperature=0.7,
+                    ),
+                )
+                return ShortPlan.model_validate_json(response.text)
+            except Exception as e:
+                print(f"{model_name} failed ({e}), switching model...")
+                last_err = e
+                time.sleep(5)
+    raise RuntimeError(f"All text models unavailable after retries: {last_err}")
+
 def generate_scene_image(client: genai.Client, prompt: str, img_path: Path):
-    # Try Imagen models first, then Gemini native image generation
     for img_model in ["imagen-4.0-generate-001", "imagen-3.0-generate-002"]:
         try:
             img_result = client.models.generate_images(
@@ -49,18 +76,22 @@ def generate_scene_image(client: genai.Client, prompt: str, img_path: Path):
             img_path.write_bytes(img_result.generated_images[0].image.image_bytes)
             return
         except Exception as e:
-            print(f"Model {img_model} unavailable ({e}), trying next...")
+            print(f"Image model {img_model} unavailable ({e}), trying next...")
 
-    # Fallback to Gemini native image output
-    resp = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=prompt,
-        config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
-    )
-    for part in resp.candidates[0].content.parts:
-        if part.inline_data:
-            img_path.write_bytes(part.inline_data.data)
-            return
+    for fallback_model in ["gemini-3.5-flash-lite", "gemini-2.5-flash-image"]:
+        try:
+            resp = client.models.generate_content(
+                model=fallback_model,
+                contents=prompt,
+                config=types.GenerateContentConfig(response_modalities=["IMAGE"]),
+            )
+            for part in resp.candidates[0].content.parts:
+                if part.inline_data:
+                    img_path.write_bytes(part.inline_data.data)
+                    return
+        except Exception as e:
+            print(f"Fallback {fallback_model} unavailable ({e})...")
+
     raise RuntimeError("No image returned from image models.")
 
 def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
@@ -83,18 +114,11 @@ def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
         )
         style_prefix = "9:16 vertical raw photorealistic handheld travel photo, 4K documentary realism, no text: "
 
-    response = client.models.generate_content(
-        model="gemini-3.5-flash-lite",
-        contents=f"Create a 5-scene 9:16 vertical YouTube Short plan for: {topic}",
-        config=types.GenerateContentConfig(
-            system_instruction=system_prompt,
-            response_mime_type="application/json",
-            response_schema=ShortPlan,
-            temperature=0.7,
-        ),
+    plan = generate_structured_plan(
+        client,
+        system_prompt,
+        f"Create a 5-scene 9:16 vertical YouTube Short plan for: {topic}"
     )
-
-    plan = ShortPlan.model_validate_json(response.text)
     plan.channel_mode = mode
     plan.made_for_kids = (mode == "kids")
     (out_dir / "metadata.json").write_text(plan.model_dump_json(indent=2), encoding="utf-8")
@@ -130,6 +154,8 @@ def generate_plan_and_assets(mode: str, topic: str, out_dir: Path):
 if __name__ == "__main__":
     out_dir = Path("output")
     out_dir.mkdir(exist_ok=True)
-    mode, topic = pop_next_topic()
+    mode, topic = peek_next_topic()
     print(f"[{mode.upper()}] Generating Short for: {topic}")
     generate_plan_and_assets(mode, topic, out_dir)
+    remove_completed_topic()
+    print("Successfully generated video and updated topics.txt!")
