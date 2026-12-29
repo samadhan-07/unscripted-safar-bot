@@ -1,50 +1,55 @@
-name: Automated Travel Short Generator
+name: Auto Generate & Upload YouTube Short
 
 on:
   schedule:
-    - cron: '30 3 * * *' # Runs daily at 9:00 AM IST (03:30 UTC)
-  workflow_dispatch:       # Adds a manual "Run workflow" button in GitHub
+    - cron: '30 3 * * *' # Runs daily at 9:00 AM IST
+  workflow_dispatch:
 
 permissions:
   contents: write
 
 jobs:
-  generate-short:
+  build-and-upload:
     runs-on: ubuntu-latest
-
     steps:
-      - name: Checkout Repository
-        uses: actions/checkout@v4
+      - uses: actions/checkout@v4
 
-      - name: Set up Python 3.11
-        uses: actions/setup-python@v5
+      - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg & Python Dependencies
+      - name: Install FFmpeg & Dependencies
         run: |
           sudo apt-get update && sudo apt-get install -y ffmpeg
           pip install -r requirements.txt
 
-      - name: Generate Video & YouTube Metadata
+      - name: Generate Short via Gemini
         env:
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           CARDBOARD_API_KEY: ${{ secrets.CARDBOARD_API_KEY }}
         run: python generate_video.py
 
-      - name: Commit Updated topics.txt
+      - name: Upload Draft Short to YouTube
+        if: ${{ secrets.YT_REFRESH_TOKEN != '' }}
+        env:
+          YT_CLIENT_ID: ${{ secrets.YT_CLIENT_ID }}
+          YT_CLIENT_SECRET: ${{ secrets.YT_CLIENT_SECRET }}
+          YT_REFRESH_TOKEN: ${{ secrets.YT_REFRESH_TOKEN }}
+        run: python upload_youtube.py
+
+      - name: Update topics.txt
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@https://github.com"
           git add topics.txt
-          git diff --staged --quiet || git commit -m "chore: mark topic as processed"
+          git diff --staged --quiet || git commit -m "chore: processed daily Short topic"
           git push
 
-      - name: Upload Finished Short & Metadata
+      - name: Save Backup Artifact
         uses: actions/upload-artifact@v4
         with:
-          name: unscripted-safar-short
+          name: generated-short
           path: |
             output/final_short.mp4
-            output/youtube_upload_info.txt
+            output/metadata.json
           retention-days: 7
